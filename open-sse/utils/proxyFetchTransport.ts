@@ -13,6 +13,7 @@ import { stampOwnListenerSelfHop } from "./selfHop.ts";
 import { recordFinalTransportOutcome, recordProxiedSuccess } from "./proxyTransportOutcome.ts";
 import { sanitizeTransportError } from "./proxyTransportError.ts";
 import { REDIRECT_STATUSES, nextRedirectHop } from "./redirectHop.ts";
+import { RELAY_REDIRECT_HEADER, RELAY_REDIRECT_MANUAL } from "./relayProxyTypes.ts";
 import { redactProxyDetailsInMessage } from "./proxyFetchRedaction.ts";
 import { dispatchDirectFetch } from "./proxyFetchDirectTransport.ts";
 import { tryTlsSend, isTlsSendEligible } from "./proxyFetchTlsTransport.ts";
@@ -126,6 +127,10 @@ function relayRequest(config: RelayConfig, target: string, options: RequestInit)
   const headers = new Headers(options.headers);
   for (const [key, value] of Object.entries(buildVercelRelayHeaders(target, config.relayAuth)))
     headers.set(key, value);
+  // Announce that this client follows relay redirects hop by hop. The relay
+  // scripts switch to `redirect: "manual"` only for this capability; without
+  // it they keep following internally so an older client never sees a 3xx.
+  headers.set(RELAY_REDIRECT_HEADER, RELAY_REDIRECT_MANUAL);
   if (process.env.OMNIROUTE_PROXY_FETCH_DEBUG === "true") {
     console.debug(
       `[ProxyFetch] Routing via ${config.type || "edge"} relay: ${proxyUrlForLogs(config.host ? `https://${config.host}` : "")}`

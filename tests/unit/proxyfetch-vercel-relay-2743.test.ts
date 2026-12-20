@@ -224,12 +224,28 @@ test("relay redirects are followed through the relay, never directly to the Loca
   for (const call of calls) {
     assert.equal(call.input, "https://omniroute-relay-abc123.vercel.app");
     assert.equal(call.init.redirect, "manual", "undici must not follow the relay's 3xx");
+    assert.equal(
+      new Headers(call.init.headers).get("x-relay-redirect"),
+      "manual",
+      "every hop announces that the client follows relay redirects"
+    );
   }
   const hop = new Headers(calls[1].init.headers);
   assert.equal(hop.get("x-relay-target"), "https://other.example");
   assert.equal(hop.get("x-relay-path"), "/v2?y=1");
   assert.equal(hop.get("authorization"), null, "credentials dropped across origins");
   assert.equal(calls[1].init.method, "GET", "302 on POST becomes GET");
+});
+
+test("a same-origin redirect whose query holds an email address is followed through the relay", async () => {
+  const { calls, sink } = redirectingSink(307, "/v2?email=a@b");
+  await relayPost(sink);
+
+  assert.equal(calls.length, 2);
+  const hop = new Headers(calls[1].init.headers);
+  assert.equal(hop.get("x-relay-path"), "/v2?email=a@b");
+  assert.equal(calls[1].init.method, "POST");
+  assert.equal(calls[1].init.body, "{}");
 });
 
 test("a same-origin relay 307 keeps the method and the body", async () => {

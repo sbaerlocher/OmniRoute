@@ -10,7 +10,11 @@ import { encrypt } from "@/lib/db/encryption";
 // so they import one source of truth rather than diverging copies.
 import { resolveRelayTarget } from "../deno-deploy/route";
 import { isPrivateRelayHostname } from "@/lib/proxyRelay/privateHostname";
-import { VERCEL_RELAY_MAX_MS } from "@omniroute/open-sse/utils/relayProxyTypes.ts";
+import {
+  RELAY_REDIRECT_HEADER,
+  RELAY_REDIRECT_MANUAL,
+  VERCEL_RELAY_MAX_MS,
+} from "@omniroute/open-sse/utils/relayProxyTypes.ts";
 
 const VERCEL_API_BASE = process.env.VERCEL_API_BASE || "https://api.vercel.com";
 const POLL_INTERVAL_MS = 3000;
@@ -84,13 +88,15 @@ async function handler(req) {
   ) {
     return new Response("forbidden x-relay-target (private/loopback resolved address)", { status: 403 });
   }
+  const hopByHop = req.headers.get("${RELAY_REDIRECT_HEADER}") === "${RELAY_REDIRECT_MANUAL}";
   const headers = new Headers(req.headers);
   [
     "host", "connection", "content-length", "keep-alive", "proxy-connection",
     "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
-    "x-relay-target", "x-relay-path", "x-relay-auth",
+    "x-relay-target", "x-relay-path", "x-relay-auth", "${RELAY_REDIRECT_HEADER}",
   ].forEach(h => headers.delete(h));
-  // manual: OmniRoute checks each hop; a followed 307/308 would re-send the body anywhere.
+  // New clients follow relay redirects hop by hop; older clients keep the
+  // legacy internal-follow behaviour so a new relay never returns a 3xx to them.
   const upstream = await fetch(resolved.url, {
     dispatcher: upstreamAgent,
     signal: req.signal,
@@ -98,7 +104,7 @@ async function handler(req) {
     headers,
     body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
     duplex: "half",
-    redirect: "manual",
+    redirect: hopByHop ? "manual" : "follow",
   });
   const responseHeaders = new Headers(upstream.headers);
   for (const name of ["connection", "keep-alive", "transfer-encoding"]) responseHeaders.delete(name);

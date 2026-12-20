@@ -6,6 +6,10 @@ import { denoDeploySchema } from "@/shared/validation/freeProxySchemas";
 import { createProxy } from "@/lib/db/proxies";
 import { encrypt } from "@/lib/db/encryption";
 import { isPrivateRelayHostname } from "@/lib/proxyRelay/privateHostname";
+import {
+  RELAY_REDIRECT_HEADER,
+  RELAY_REDIRECT_MANUAL,
+} from "@omniroute/open-sse/utils/relayProxyTypes.ts";
 
 const DENO_API_BASE = process.env.DENO_DEPLOY_API_BASE || "https://api.deno.com/v2";
 const POLL_INTERVAL_MS = 2000;
@@ -36,15 +40,17 @@ export function resolveRelayTarget(
   } catch {
     return { ok: false, status: 400, reason: "invalid x-relay-target" };
   }
-  // Reject the host-confusion vectors up front. A backslash or '@' has no place
-  // in a legitimate path/query, and `new URL` (special-scheme parsing) would
-  // otherwise treat them as authority/userinfo delimiters.
-  if (
-    typeof relayPath !== "string" ||
-    relayPath.indexOf("@") !== -1 ||
-    relayPath.indexOf("\\") !== -1 ||
-    relayPath.charAt(0) !== "/"
-  ) {
+  // Reject the host-confusion vectors up front. A backslash has no place in a
+  // legitimate path/query, and a literal '@' in the path would be userinfo
+  // confusion; `new URL` (special-scheme parsing) would otherwise treat them as
+  // authority/userinfo delimiters. An '@' after the first '?' is an ordinary
+  // query character (for example an email address) and cannot move the host.
+  if (typeof relayPath !== "string" || relayPath.charAt(0) !== "/") {
+    return { ok: false, status: 403, reason: "forbidden x-relay-path" };
+  }
+  const queryStart = relayPath.indexOf("?");
+  const pathPart = queryStart === -1 ? relayPath : relayPath.slice(0, queryStart);
+  if (relayPath.indexOf("\\") !== -1 || pathPart.indexOf("@") !== -1) {
     return { ok: false, status: 403, reason: "forbidden x-relay-path" };
   }
   let finalUrl;
@@ -104,14 +110,16 @@ Deno.serve(async (request) => {
   if (resolved.ok === false) {
     return new Response(resolved.reason, { status: resolved.status });
   }
+  const hopByHop = request.headers.get("${RELAY_REDIRECT_HEADER}") === "${RELAY_REDIRECT_MANUAL}";
   const headers = new Headers(request.headers);
   [
     "host", "connection", "content-length", "keep-alive", "proxy-connection",
     "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
-    "x-relay-target", "x-relay-path", "x-relay-auth",
+    "x-relay-target", "x-relay-path", "x-relay-auth", "${RELAY_REDIRECT_HEADER}",
   ].forEach(h => headers.delete(h));
-  // manual: OmniRoute checks each hop; a followed 307/308 would re-send the body anywhere.
-  const init = { method: request.method, headers, redirect: "manual" };
+  // New clients follow relay redirects hop by hop; older clients keep the
+  // legacy internal-follow behaviour so a new relay never returns a 3xx to them.
+  const init = { method: request.method, headers, redirect: hopByHop ? "manual" : "follow" };
   if (request.method !== "GET" && request.method !== "HEAD") {
     init.body = request.body;
     init.duplex = "half";

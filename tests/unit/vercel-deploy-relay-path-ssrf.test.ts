@@ -29,6 +29,18 @@ describe("vercel relay reuses the SSRF-safe resolveRelayTarget guard", () => {
     if (r.ok) assert.equal(r.url, "https://api.anthropic.com/v1/foo");
   });
 
+  it("accepts a literal at sign in the query", () => {
+    const r = resolveRelayTarget(TARGET, "/v2?email=a@b");
+    assert.equal(r.ok, true);
+    if (r.ok) assert.equal(r.url, "https://api.anthropic.com/v2?email=a@b");
+  });
+
+  it("still rejects a literal at sign in the path when a query is present", () => {
+    const r = resolveRelayTarget(TARGET, "/x@evil.com?email=a@b");
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.status, 403);
+  });
+
   it("rejects //evil.com/x (host swap)", () => {
     const r = resolveRelayTarget(TARGET, "//evil.com/x");
     assert.equal(r.ok, false);
@@ -217,5 +229,84 @@ describe("buildRelayFunction — DNS SSRF and timing-safe auth guards", () => {
     );
     assert.equal(ok.status, 200);
     assert.equal(fetched, 1);
+  });
+});
+
+describe("Vercel relay worker — redirect capability and query at-sign", () => {
+  const dnsLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  const request = (relayPath: string, headers: Record<string, string> = {}) =>
+    new Request("https://relay.example", {
+      headers: {
+        "x-relay-target": "https://api.anthropic.com",
+        "x-relay-path": relayPath,
+        "x-relay-auth": "deadbeefcafe",
+        ...headers,
+      },
+    });
+
+  it("follows redirects internally for a client without the capability header", async () => {
+    let seen: RequestInit | undefined;
+    const handler = loadVercelHandler("deadbeefcafe", {
+      dnsLookup,
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seen = init;
+        if (init?.redirect === "manual") {
+          return new Response(null, { status: 302, headers: { location: "/v2" } });
+        }
+        return new Response("final", { status: 200 });
+      }) as typeof fetch,
+    });
+    const response = await handler(request("/v1/messages"));
+    assert.equal(response.status, 200, "an old client must never receive the relay's 3xx");
+    assert.notEqual(seen?.redirect, "manual");
+    assert.equal(seen?.redirect, "follow");
+  });
+
+  it("uses manual redirects and returns the 3xx when the capability header is present", async () => {
+    let seen: RequestInit | undefined;
+    const handler = loadVercelHandler("deadbeefcafe", {
+      dnsLookup,
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seen = init;
+        return new Response(null, { status: 302, headers: { location: "/v2" } });
+      }) as typeof fetch,
+    });
+    const response = await handler(request("/v1/messages", { "x-relay-redirect": "manual" }));
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/v2");
+    assert.equal(seen?.redirect, "manual");
+    assert.equal(
+      new Headers(seen?.headers).has("x-relay-redirect"),
+      false,
+      "the capability header must be stripped before forwarding upstream"
+    );
+  });
+
+  it("accepts a same-origin redirect whose query holds an email address", async () => {
+    let fetchedUrl: string | undefined;
+    const handler = loadVercelHandler("deadbeefcafe", {
+      dnsLookup,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        fetchedUrl = String(input);
+        return new Response("ok", { status: 200 });
+      }) as typeof fetch,
+    });
+    const response = await handler(request("/v2?email=a@b", { "x-relay-redirect": "manual" }));
+    assert.equal(response.status, 200);
+    assert.equal(fetchedUrl, "https://api.anthropic.com/v2?email=a@b");
+  });
+
+  it("still rejects an at sign in the path at the worker", async () => {
+    let fetched = 0;
+    const handler = loadVercelHandler("deadbeefcafe", {
+      dnsLookup,
+      fetchImpl: (async () => {
+        fetched++;
+        return new Response("ok", { status: 200 });
+      }) as typeof fetch,
+    });
+    const response = await handler(request("/x@evil.com", { "x-relay-redirect": "manual" }));
+    assert.equal(response.status, 403);
+    assert.equal(fetched, 0);
   });
 });

@@ -31,6 +31,10 @@
 import { randomUUID } from "crypto";
 import { resolveRelayTarget } from "@/app/api/settings/proxy/deno-deploy/route";
 import { isPrivateRelayHostname } from "@/lib/proxyRelay/privateHostname";
+import {
+  RELAY_REDIRECT_HEADER,
+  RELAY_REDIRECT_MANUAL,
+} from "@omniroute/open-sse/utils/relayProxyTypes.ts";
 
 /**
  * Build the multipart/form-data request body for Cloudflare's Worker
@@ -110,19 +114,21 @@ async function handleRelay(request) {
     return new Response("forbidden x-relay-target (private/loopback host)", { status: 403 });
   }
   const relayPath = request.headers.get("x-relay-path") || "/";
+  const hopByHop = request.headers.get("${RELAY_REDIRECT_HEADER}") === "${RELAY_REDIRECT_MANUAL}";
   const headers = new Headers(request.headers);
   [
     "host", "connection", "content-length", "keep-alive", "proxy-connection",
     "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
-    "x-relay-target", "x-relay-path", "x-relay-auth",
+    "x-relay-target", "x-relay-path", "x-relay-auth", "${RELAY_REDIRECT_HEADER}",
   ].forEach((h) => headers.delete(h));
   headers.delete("x-omniroute-relay-check");
-  // manual: OmniRoute checks each hop; a followed 307/308 would re-send the body anywhere.
+  // New clients follow relay redirects hop by hop; older clients keep the
+  // legacy internal-follow behaviour so a new relay never returns a 3xx to them.
   const init = {
     signal: request.signal,
     method: request.method,
     headers,
-    redirect: "manual",
+    redirect: hopByHop ? "manual" : "follow",
   };
   if (request.method !== "GET" && request.method !== "HEAD") {
     init.body = request.body;

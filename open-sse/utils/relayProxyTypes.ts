@@ -11,3 +11,11 @@ export function isRelayType(type: string | undefined | null): boolean {
 // Standard Fluid compute ceiling on Pro/Enterprise. Vercel enforces the
 // deployment's actual plan limit, including the shorter Hobby deadline.
 export const VERCEL_RELAY_MAX_MS = 800_000;
+
+// Client capability: the caller follows a relay-returned redirect hop by hop.
+// New relay scripts only switch to `redirect: "manual"` when this header is
+// present. An older relay ignores its meaning and forwards it upstream, while
+// an older OmniRoute sends no header, so an updated relay never returns a 3xx
+// to a client that would follow it directly from the app host.
+export const RELAY_REDIRECT_HEADER = "x-relay-redirect";
+export const RELAY_REDIRECT_MANUAL = "manual";
